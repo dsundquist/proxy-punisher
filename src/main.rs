@@ -5,10 +5,13 @@ use hyper_proxy::{Proxy, ProxyConnector, Intercept};
 use std::error::Error;
 use tokio::time::{timeout, Duration};
 
-static PROXY_ADDRESS: &str = "http://127.0.0.1:40000"; // Change to your proxy address
-static DESTINATION_ADDRESS: &str = "https://ipv4.icanhazip.com";
+static PROXY_ADDRESS: &str = "http://127.0.0.1:40001"; // Change to your proxy address
+static DESTINATION_ADDRESS: &str = "https://ipv4.icanhazip.com/"; // Endpoint to test
 static USER_AGENT: &str = "Rust Hyper Client";
-static MAX_REQUESTS: usize = 5; // Number of concurrent requests
+static MAX_REQUESTS: usize = 2; // Number of concurrent requests
+static CLIENT_TIMEOUT: Duration = Duration::from_secs(45);
+static COMPARE_BODIES: bool = false; // Set to true to print the response body
+static PRINT_BODIES: bool = false;
 
 
 async fn make_request(
@@ -26,27 +29,30 @@ async fn make_request(
 
     // Add timeout to detect hanging connections
     let response_future = client.request(req);
-    let resp = match timeout(Duration::from_secs(10), response_future).await {
+    let resp = match timeout(CLIENT_TIMEOUT, response_future).await {
         Ok(result) => result?,
         Err(_) => {
-            return Err(format!("Request {} timed out after 10 seconds", request_id).into());
+            return Err(format!("Request {} timed out after {} seconds", request_id, CLIENT_TIMEOUT.as_secs()).into());
         }
     };
 
     // Get the response body as text
     let body_bytes = hyper::body::to_bytes(resp.into_body()).await?;
     let body = String::from_utf8(body_bytes.to_vec())?;
-    let ip = body.trim().to_string();
+    let body = body.trim().to_string();
     
-    println!("Request {} completed successfully. IP: {}", request_id, ip);
-    Ok(ip)
+    println!("Request {} completed successfully", request_id);
+
+    Ok(body)
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
-    println!("Starting concurrent proxy test with {} requests...", MAX_REQUESTS);
-    println!("Proxy target: {}", PROXY_ADDRESS);
-    
+    println!("🔍 Starting concurrent proxy test with {} requests...", MAX_REQUESTS);
+    println!("  Proxy   : {}", PROXY_ADDRESS);
+    println!("  Dest    : {}", DESTINATION_ADDRESS);
+    println!("  Timeout : {}", CLIENT_TIMEOUT.as_secs());
+
     // Create an HTTPS connector
     let https = HttpsConnector::new();
     
@@ -63,7 +69,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     };
     
     // Test proxy connectivity first
-    println!("🔍 Testing proxy connectivity...");
+    // println!("🔍 Testing proxy connectivity...");
     
     // Create the client with the proxy connector
     let client = hyper::client::Client::builder().build::<_, hyper::body::Body>(proxy_connector);
@@ -82,7 +88,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // Wait for all requests to complete and collect results
     let mut successful_requests = 0;
     let mut failed_requests = 0;
-    let mut all_ips = Vec::new();
+    let mut all_bodies = Vec::new();
     let mut proxy_connection_errors = 0;
 
     println!("\nWaiting for all requests to complete...\n");
@@ -91,10 +97,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         match task.await {
             Ok((request_id, result)) => {
                 match result {
-                    Ok(ip) => {
+                    Ok(body) => {
                         successful_requests += 1;
-                        all_ips.push(ip.clone());
-                        println!("✅ Request {} succeeded: {}", request_id, ip);
+                        all_bodies.push(body.clone());
+                        if PRINT_BODIES {
+                            println!("✅ Request {} body: {}", request_id, body);
+                        } else {
+                            println!("✅ Request {} body: [REDACTED - PRINT_BODIES is false]", request_id);
+                        }
                     }
                     Err(e) => {
                         failed_requests += 1;
@@ -137,14 +147,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
         println!("   Example: squid, charles proxy, or any HTTP proxy");
     }
     
-    if successful_requests > 0 {
-        println!("IP addresses received: {:?}", all_ips);
+    if  COMPARE_BODIES && successful_requests > 0  {
+        println!("Bodies received: {:?}", all_bodies);
         
-        // Check if all IPs are the same (expected when using the same proxy)
-        if all_ips.iter().all(|ip| ip == &all_ips[0]) {
-            println!("✅ All requests returned the same IP (proxy working consistently)");
+        // Check if all bodies are the same (expected when using the same proxy)
+        if all_bodies.iter().all(|body| body == &all_bodies[0]) {
+            println!("✅ All requests returned the same body");
         } else {
-            println!("⚠️  Different IPs detected - this might indicate proxy issues or load balancing");
+            println!("⚠️  Different Bodies detected - this might indicate proxy issues or load balancing");
         }
     }
     
